@@ -2,8 +2,89 @@ import express from 'express';
 import cors from 'cors';
 import mongoose from 'mongoose';
 import Author from './models/Author.js';
-import Book from './models/Book.js';
+import Book, { BOOK_GENRES } from './models/Book.js';
 import { handleDbError } from './errors.js';
+
+const SORT_FIELDS = ['title', 'year', 'rating', 'createdAt'];
+
+function escapeRegex(text) {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function parseBooksQuery(query) {
+  const allowed = ['genre', 'read', 'author', 'tag', 'q', 'sort', 'order', 'limit', 'page'];
+  for (const key of allowed) {
+    if (Array.isArray(query[key])) {
+      return { error: `Query parameter '${key}' cannot be repeated` };
+    }
+  }
+
+  const filter = {};
+
+  if (query.genre !== undefined && query.genre !== '') {
+    if (!BOOK_GENRES.includes(query.genre)) {
+      return { error: `Invalid genre. Must be one of: ${BOOK_GENRES.join(', ')}` };
+    }
+    filter.genre = query.genre;
+  }
+
+  if (query.read !== undefined && query.read !== '') {
+    if (query.read !== 'true' && query.read !== 'false') {
+      return { error: "Query parameter 'read' must be 'true' or 'false'" };
+    }
+    filter.read = query.read === 'true';
+  }
+
+  if (query.author !== undefined && query.author !== '') {
+    if (!mongoose.isObjectIdOrHexString(query.author)) {
+      return { error: "Query parameter 'author' must be a valid author id" };
+    }
+    filter.author = query.author;
+  }
+
+  if (query.tag !== undefined && query.tag !== '') {
+    filter.tags = String(query.tag).trim().toLowerCase();
+  }
+
+  if (query.q !== undefined && query.q !== '') {
+    filter.title = { $regex: escapeRegex(String(query.q).trim()), $options: 'i' };
+  }
+
+  const sort = query.sort !== undefined && query.sort !== '' ? query.sort : 'createdAt';
+  if (!SORT_FIELDS.includes(sort)) {
+    return { error: `Invalid sort field. Must be one of: ${SORT_FIELDS.join(', ')}` };
+  }
+
+  const order = query.order !== undefined && query.order !== '' ? query.order : 'asc';
+  if (order !== 'asc' && order !== 'desc') {
+    return { error: "Query parameter 'order' must be 'asc' or 'desc'" };
+  }
+
+  let limit = 10;
+  if (query.limit !== undefined && query.limit !== '') {
+    const parsed = Number(query.limit);
+    if (!Number.isInteger(parsed) || parsed < 1 || parsed > 50) {
+      return { error: "Query parameter 'limit' must be an integer between 1 and 50" };
+    }
+    limit = parsed;
+  }
+
+  let page = 1;
+  if (query.page !== undefined && query.page !== '') {
+    const parsed = Number(query.page);
+    if (!Number.isInteger(parsed) || parsed < 1) {
+      return { error: "Query parameter 'page' must be an integer >= 1" };
+    }
+    page = parsed;
+  }
+
+  return {
+    filter,
+    sortObj: { [sort]: order === 'asc' ? 1 : -1 },
+    limit,
+    page,
+  };
+}
 
 async function verifyAuthorExists(authorId) {
   if (!mongoose.isObjectIdOrHexString(authorId)) {
@@ -105,6 +186,65 @@ app.delete('/api/authors/:id', async (req, res) => {
     if (handleDbError(err, res)) return;
     throw err;
   }
+});
+
+// GET /api/stats - compute reading list statistics using MongoDB aggregation
+app.get('/api/stats', async (_req, res) => {
+  const [result] = await Book.aggregate([
+    {
+      $facet: {
+        summary: [
+          {
+            $group: {
+              _id: null,
+              total: { $sum: 1 },
+              read: { $sum: { $cond: ['$read', 1, 0] } },
+              avgRating: { $avg: '$rating' },
+            },
+          },
+        ],
+        genres: [
+          { $group: { _id: '$genre', count: { $sum: 1 } } },
+        ],
+      },
+    },
+  ]);
+
+  const summary = result?.summary?.[0] || { total: 0, read: 0, avgRating: null };
+  const byGenre = {};
+  for (const g of result?.genres || []) {
+    byGenre[g._id] = g.count;
+  }
+
+  return res.json({
+    total: summary.total,
+    read: summary.read,
+    unread: summary.total - summary.read,
+    averageRating:
+      summary.avgRating === null || summary.avgRating === undefined
+        ? null
+        : Number(summary.avgRating.toFixed(1)),
+    byGenre,
+  });
+});
+
+// GET /api/books - list books with filtering, sorting, and paging
+app.get('/api/books', async (req, res) => {
+  const parsed = parseBooksQuery(req.query);
+  if (parsed.error) {
+    return res.status(400).json({ error: parsed.error });
+  }
+
+  const { filter, sortObj, limit, page } = parsed;
+  const skip = (page - 1) * limit;
+
+  const [books, total] = await Promise.all([
+    Book.find(filter).populate('author', 'name').sort(sortObj).skip(skip).limit(limit),
+    Book.countDocuments(filter),
+  ]);
+
+  res.set('X-Total-Count', String(total));
+  return res.json(books);
 });
 
 // GET /api/books/:id - single book with populated author
