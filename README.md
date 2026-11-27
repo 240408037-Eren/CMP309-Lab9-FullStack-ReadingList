@@ -1,4 +1,4 @@
-# CMP309 Web Programming — Assignment 9: Full-Stack Reading List
+# CMP309 Web Programming — Assignment 10: MongoDB & Mongoose Reading List
 
 **Student:** Eren Ozan Yazar  
 **Student ID:** 240408037  
@@ -9,252 +9,299 @@
 
 ## 1. Project Overview & Setup Instructions
 
-This project is a full-stack Reading List application built with a Node.js / Express 5 REST API back-end (`server/`) and a Vite + React 18 front-end (`client/`). The server manages an in-memory collection of books with full CRUD operations, query filtering/sorting/pagination, manual input validation, and live statistics, while the React client communicates through a dedicated Fetch API module (`src/api/books.js`) with `AbortController` cleanup and origin-restricted CORS.
+This application extends the Reading List tracker from a server-memory store to MongoDB with Mongoose, running locally via Docker Compose (`mongo:8`). Books reference an `Author` document via `ObjectId` and embed `tags` directly.
 
-### Setup & Running Both Parts
+### Prerequisites
+- Docker Desktop (for `docker compose up -d`)
+- Node.js (LTS) and npm
 
-**1. Start the Express Server (Port 3000):**
+### 1. Start MongoDB
 ```bash
-git clone https://github.com/240408037-Eren/CMP309-Lab9-FullStack-ReadingList.git
-cd CMP309-Lab9-FullStack-ReadingList/server
-npm install
-npm run dev       # runs node --watch server.js (or npm start)
+docker compose up -d
 ```
-Server environment variables:
-- `PORT` (defaults to `3000`)
-- `CLIENT_ORIGIN` (defaults to `http://localhost:5173`)
 
-**2. Start the React Client (Port 5173):**
+### 2. Configure & Seed the Server (`PORT=3000`)
 ```bash
-cd ../client
-npm install
+cd server
 cp .env.example .env
+npm install
+npm run seed
 npm run dev
 ```
-Client environment variable (`client/.env`):
+Environment variables in `server/.env`:
+- `PORT=3000`
+- `CLIENT_ORIGIN=http://localhost:5173`
+- `MONGODB_URI=mongodb://127.0.0.1:27017/readinglist`
+
+### 3. Configure & Run the Client (`PORT=5173`)
+```bash
+cd client
+cp .env.example .env
+npm install
+npm run dev
+```
+Environment variables in `client/.env`:
 - `VITE_API_URL=http://localhost:3000`
 
 ---
 
 ## 2. Architecture & File Organization
 
+```text
+/
+├─ compose.yaml                 # Local mongo:8 service on 127.0.0.1:27017 with named volume
+├─ .gitignore                   # Ignores node_modules, dist, .env, .DS_Store
+├─ README.md                    # Documentation, testing evidence, and reasoning answers
+├─ server/
+│  ├─ models/
+│  │  ├─ toJSON.js              # Shared toJSON transform exposing id and hiding _id/__v
+│  │  ├─ Author.js              # Author schema (name unique, optional born, timestamps)
+│  │  └─ Book.js                # Book schema (author ref, rating validator, tags, unique index)
+│  ├─ errors.js                 # Unified Mongoose error-to-HTTP translator (400 / 409)
+│  ├─ seed.js                   # Idempotent seed script (5 authors, 10 books)
+│  ├─ server.js                 # Express 5 app, connect-before-listen, authors/books/stats routes
+│  ├─ .env.example              # Documented server environment template
+│  └─ package.json              # ES modules + start, dev, seed scripts (--env-file=.env)
+└─ client/
+   ├─ src/
+   │  ├─ api/
+   │  │  ├─ request.js          # Shared fetch wrapper preserving 400 details and X-Total-Count
+   │  │  ├─ books.js            # Book & stats API functions
+   │  │  └─ authors.js          # Author API functions
+   │  ├─ components/
+   │  │  ├─ AuthorSection.jsx   # Add/list/delete authors and show 409 integrity errors
+   │  │  ├─ BookControls.jsx    # Search, author, genre, tag, read, and sort controls
+   │  │  ├─ BookForm.jsx        # Create/edit book form with author select, tags, and 400 details
+   │  │  ├─ BookList.jsx        # Book cards with author name, tags, and X-Total-Count pagination
+   │  │  └─ StatsPanel.jsx      # Reading statistics summary
+   │  ├─ App.jsx                # Main state coordination and AbortController cleanup
+   │  ├─ index.css              # Responsive layout and component styles
+   │  └─ main.jsx               # React entry point
+   ├─ .env.example              # Documented client environment template
+   ├─ index.html                # Vite HTML entry
+   └─ package.json              # React 18 + Vite configuration
 ```
-CMP309-Lab9-FullStack-ReadingList/
-├── server/
-│   ├── server.js         # Express 5 app, CORS, JSON parser, routes, 404 & 500 middleware
-│   ├── booksStore.js     # Async in-memory store with 7 seed books and immutable updates
-│   ├── validate.js       # Manual validation for book bodies, PATCH merges, and query params
-│   ├── package.json      # ESM config, start/dev scripts, express 5 & cors dependencies
-│   └── package-lock.json # Locked server dependency tree
-├── client/
-│   ├── src/
-│   │   ├── api/books.js           # Shared fetch helper, URLSearchParams, AbortSignal, 204 support
-│   │   ├── components/
-│   │   │   ├── BookControls.jsx   # Search, genre/read filters, sort field & order controls
-│   │   │   ├── BookForm.jsx       # Controlled add (POST) and edit (PUT) book form
-│   │   │   ├── BookList.jsx       # Book cards with read toggle, rating (PATCH), edit & delete
-│   │   │   └── StatsPanel.jsx     # Live reading statistics panel
-│   │   ├── App.jsx                # Root state, AbortController effects, server error display
-│   │   ├── main.jsx               # React entry point
-│   │   └── index.css              # Responsive layout and status styles
-│   ├── .env.example      # Documents VITE_API_URL
-│   ├── index.html        # HTML shell
-│   ├── vite.config.js    # Vite config (no proxy)
-│   └── package.json      # React 18 & Vite 5 dependencies
-├── .gitignore            # Excludes node_modules/, dist/, .env, and OS/workspace files
-└── README.md             # Setup, curl logs, preflight, reasoning questions, and self-study
-```
-
-*Note:* `GET /api/crash` is included in `server/server.js` as a deliberate async throw route to verify that the 4-parameter global error middleware catches rejected async handlers and returns `{ "error": "Something went wrong" }` with status 500 without leaking a stack trace.
 
 ---
 
-## 3. Testing Evidence (`curl --include` & Preflight)
+## 3. Testing Evidence
 
-### 1. `GET /api/stats` (Before Changes)
+### A. `curl --include` API Outputs
+
+**1. `200` list with combined query parameters (`genre=fantasy&read=true&limit=2&page=1`) and `X-Total-Count`:**
 ```http
 HTTP/1.1 200 OK
 X-Powered-By: Express
 Access-Control-Allow-Origin: http://localhost:5173
 Vary: Origin
+Access-Control-Expose-Headers: X-Total-Count,Location
+X-Total-Count: 3
 Content-Type: application/json; charset=utf-8
-Content-Length: 127
-ETag: W/"7f-1JV0X4GvEn/jAtq0xDtRoGc/BV0"
-Date: Fri, 20 Nov 2026 08:04:44 GMT
+Content-Length: 563
+ETag: W/"233-vVPrcaCwW2c4L6RYRtLrffjq2bs"
+Date: Fri, 27 Nov 2026 13:41:53 GMT
 Connection: keep-alive
 Keep-Alive: timeout=5
 
-{"total":7,"read":5,"unread":2,"averageRating":4.6,"byGenre":{"science":2,"fantasy":2,"history":1,"fiction":1,"non-fiction":1}}
+[{"title":"Dune","author":{"name":"Frank Herbert","id":"6b09889d6acd8ad80609fcd4"},"year":1965,"genre":"fantasy","read":true,"rating":5,"tags":["classic","sci-fi","epic"],"createdAt":"2026-11-27T13:41:49.381Z","updatedAt":"2026-11-27T13:41:49.381Z","id":"6b09889d6acd8ad80609fcd9"},{"title":"Dune Messiah","author":{"name":"Frank Herbert","id":"6b09889d6acd8ad80609fcd4"},"year":1969,"genre":"fantasy","read":true,"rating":4,"tags":["sci-fi","sequel"],"createdAt":"2026-11-27T13:41:49.381Z","updatedAt":"2026-11-27T13:41:49.381Z","id":"6b09889d6acd8ad80609fcda"}]
 ```
 
-### 2. `GET /api/books?genre=science&sort=year&order=desc` (200 Filtered & Sorted List)
+**2. `200` single book with populated author (`GET /api/books/6b09889d6acd8ad80609fcdc`):**
 ```http
 HTTP/1.1 200 OK
 X-Powered-By: Express
 Access-Control-Allow-Origin: http://localhost:5173
 Vary: Origin
+Access-Control-Expose-Headers: X-Total-Count,Location
 Content-Type: application/json; charset=utf-8
-Content-Length: 226
-ETag: W/"e2-05dZLcA4iBatShfefTUVC/r+i0k"
-Date: Fri, 20 Nov 2026 08:05:13 GMT
+Content-Length: 292
+ETag: W/"124-VMFo5IVA9RWr2JudxZt0ydbrFy4"
+Date: Fri, 27 Nov 2026 13:41:53 GMT
 Connection: keep-alive
 Keep-Alive: timeout=5
 
-[{"id":7,"title":"A Brief History of Time","author":"Stephen Hawking","year":1988,"genre":"science","read":true,"rating":4},{"id":1,"title":"Dune","author":"Frank Herbert","year":1965,"genre":"science","read":true,"rating":5}]
+{"title":"The Left Hand of Darkness","author":{"name":"Ursula K. Le Guin","id":"6b09889d6acd8ad80609fcd5"},"year":1969,"genre":"fiction","read":false,"rating":null,"tags":["sci-fi"],"createdAt":"2026-11-27T13:41:49.381Z","updatedAt":"2026-11-27T13:41:49.381Z","id":"6b09889d6acd8ad80609fcdc"}
 ```
 
-### 3. `GET /api/books/1` (200 Single Book)
+**3. `GET /api/stats` before creating a book:**
 ```http
 HTTP/1.1 200 OK
 X-Powered-By: Express
 Access-Control-Allow-Origin: http://localhost:5173
 Vary: Origin
+Access-Control-Expose-Headers: X-Total-Count,Location
 Content-Type: application/json; charset=utf-8
-Content-Length: 101
-ETag: W/"65-imtguC0biqtv8FVKP54vGf/dVoY"
-Date: Fri, 20 Nov 2026 08:05:13 GMT
+Content-Length: 128
+ETag: W/"80-Svnv2YSV74G3O4PAmdtBjOw+WNY"
+Date: Fri, 27 Nov 2026 13:41:53 GMT
 Connection: keep-alive
 Keep-Alive: timeout=5
 
-{"id":1,"title":"Dune","author":"Frank Herbert","year":1965,"genre":"science","read":true,"rating":5}
+{"total":10,"read":6,"unread":4,"averageRating":4.7,"byGenre":{"non-fiction":1,"history":2,"fantasy":3,"fiction":3,"science":1}}
 ```
 
-### 4. `POST /api/books` (201 Created with `Location` Header)
+**4. `201` create book (`POST /api/books`) with `Location` header:**
 ```http
 HTTP/1.1 201 Created
 X-Powered-By: Express
 Access-Control-Allow-Origin: http://localhost:5173
 Vary: Origin
-Location: /api/books/8
+Access-Control-Expose-Headers: X-Total-Count,Location
+Location: /api/books/6b0988a11535c4effe67ee50
 Content-Type: application/json; charset=utf-8
-Content-Length: 100
-ETag: W/"64-31RL76/M9UWcI0ya93xHI5+vh80"
-Date: Fri, 20 Nov 2026 08:05:13 GMT
+Content-Length: 285
+ETag: W/"11d-E4G8TfQLobZkezkgGm3f19l8mPw"
+Date: Fri, 27 Nov 2026 13:41:53 GMT
 Connection: keep-alive
 Keep-Alive: timeout=5
 
-{"id":8,"title":"Cosmos","author":"Carl Sagan","year":1980,"genre":"science","read":true,"rating":5}
+{"title":"Children of Dune","author":{"name":"Frank Herbert","id":"6b09889d6acd8ad80609fcd4"},"year":1976,"genre":"fantasy","read":true,"rating":5,"tags":["sci-fi","classic"],"createdAt":"2026-11-27T13:41:53.286Z","updatedAt":"2026-11-27T13:41:53.286Z","id":"6b0988a11535c4effe67ee50"}
 ```
 
-### 5. `POST /api/books` with Invalid Body (400 Bad Request)
+**5. `GET /api/stats` after creating the book:**
+```http
+HTTP/1.1 200 OK
+X-Powered-By: Express
+Access-Control-Allow-Origin: http://localhost:5173
+Vary: Origin
+Access-Control-Expose-Headers: X-Total-Count,Location
+Content-Type: application/json; charset=utf-8
+Content-Length: 128
+ETag: W/"80-I+I7JsvbjaGw6tTqwYku/Df/KbE"
+Date: Fri, 27 Nov 2026 13:41:53 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+
+{"total":11,"read":7,"unread":4,"averageRating":4.7,"byGenre":{"non-fiction":1,"history":2,"fantasy":4,"fiction":3,"science":1}}
+```
+
+**6. `400` invalid body showing `details`:**
 ```http
 HTTP/1.1 400 Bad Request
 X-Powered-By: Express
 Access-Control-Allow-Origin: http://localhost:5173
 Vary: Origin
+Access-Control-Expose-Headers: X-Total-Count,Location
 Content-Type: application/json; charset=utf-8
-Content-Length: 52
-ETag: W/"34-EkD05VxVszGrIq87djsyCpaUirg"
-Date: Fri, 20 Nov 2026 08:05:13 GMT
+Content-Length: 90
+ETag: W/"5a-y9O99FMZf3q+zTMbmcspdDUraFA"
+Date: Fri, 27 Nov 2026 13:41:53 GMT
 Connection: keep-alive
 Keep-Alive: timeout=5
 
-{"error":"rating is allowed only when read is true"}
+{"error":"Validation failed","details":["Title is required","Year must be at least 1000"]}
 ```
 
-### 6. `GET /api/books?genre=fiction&genre=history` (400 Repeated Query Parameter)
+**7. `400` rating sent for a book that is not read:**
 ```http
 HTTP/1.1 400 Bad Request
 X-Powered-By: Express
 Access-Control-Allow-Origin: http://localhost:5173
 Vary: Origin
+Access-Control-Expose-Headers: X-Total-Count,Location
 Content-Type: application/json; charset=utf-8
-Content-Length: 59
-ETag: W/"3b-Xxb2E2E2Y7muhgAZOIWL5ZTVvQA"
-Date: Fri, 20 Nov 2026 08:05:13 GMT
+Content-Length: 98
+ETag: W/"62-oW2NajJiTrpuBnxyP/iDbgXrzZM"
+Date: Fri, 27 Nov 2026 13:41:53 GMT
 Connection: keep-alive
 Keep-Alive: timeout=5
 
-{"error":"Repeated query parameter 'genre' is not allowed"}
+{"error":"Validation failed","details":["Rating is only allowed when the book is marked as read"]}
 ```
 
-### 7. `GET /api/books/999` (404 Missing Book)
+**8. `400` malformed id (`GET /api/books/not-a-valid-id`):**
+```http
+HTTP/1.1 400 Bad Request
+X-Powered-By: Express
+Access-Control-Allow-Origin: http://localhost:5173
+Vary: Origin
+Access-Control-Expose-Headers: X-Total-Count,Location
+Content-Type: application/json; charset=utf-8
+Content-Length: 30
+ETag: W/"1e-fv+cMjjZML3ARte5RdQrI7kVR4w"
+Date: Fri, 27 Nov 2026 13:41:53 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+
+{"error":"Invalid _id format"}
+```
+
+**9. `404` well-formed id that does not exist (`GET /api/books/000000000000000000000000`):**
 ```http
 HTTP/1.1 404 Not Found
 X-Powered-By: Express
 Access-Control-Allow-Origin: http://localhost:5173
 Vary: Origin
+Access-Control-Expose-Headers: X-Total-Count,Location
 Content-Type: application/json; charset=utf-8
 Content-Length: 26
 ETag: W/"1a-9K7Ys+5Z9m3qczPTmMk82VGBL7g"
-Date: Fri, 20 Nov 2026 08:05:36 GMT
+Date: Fri, 27 Nov 2026 13:41:53 GMT
 Connection: keep-alive
 Keep-Alive: timeout=5
 
 {"error":"Book not found"}
 ```
 
-### 8. `POST /api/books` Duplicate Title & Author (409 Conflict)
+**10. `400` book with non-existent author id:**
+```http
+HTTP/1.1 400 Bad Request
+X-Powered-By: Express
+Access-Control-Allow-Origin: http://localhost:5173
+Vary: Origin
+Access-Control-Expose-Headers: X-Total-Count,Location
+Content-Type: application/json; charset=utf-8
+Content-Length: 44
+ETag: W/"2c-N91MBTBU4SWgKjOhc+ObZj6P4Rs"
+Date: Fri, 27 Nov 2026 13:41:53 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+
+{"error":"Referenced author does not exist"}
+```
+
+**11. `409` duplicate book (case-insensitive title + same author):**
 ```http
 HTTP/1.1 409 Conflict
 X-Powered-By: Express
 Access-Control-Allow-Origin: http://localhost:5173
 Vary: Origin
+Access-Control-Expose-Headers: X-Total-Count,Location
 Content-Type: application/json; charset=utf-8
 Content-Length: 60
 ETag: W/"3c-YJy0XpDp5agPe/8cl8QkvyagI8A"
-Date: Fri, 20 Nov 2026 08:05:36 GMT
+Date: Fri, 27 Nov 2026 13:41:53 GMT
 Connection: keep-alive
 Keep-Alive: timeout=5
 
 {"error":"A book with this title and author already exists"}
 ```
 
-### 9. `PUT /api/books/8` vs `PATCH /api/books/8` on the Same Book
-**PUT (full replacement of all fields):**
+**12. `409` deleting an author who still has books:**
 ```http
-HTTP/1.1 200 OK
+HTTP/1.1 409 Conflict
 X-Powered-By: Express
 Access-Control-Allow-Origin: http://localhost:5173
 Vary: Origin
+Access-Control-Expose-Headers: X-Total-Count,Location
 Content-Type: application/json; charset=utf-8
-Content-Length: 110
-ETag: W/"6e-y0NK2X9OAn8DTjdtP6bNhPEw5Wc"
-Date: Fri, 20 Nov 2026 08:05:36 GMT
+Content-Length: 55
+ETag: W/"37-D353Pe7P6Ls2vHxJ8x42via4/yc"
+Date: Fri, 27 Nov 2026 13:41:53 GMT
 Connection: keep-alive
 Keep-Alive: timeout=5
 
-{"id":8,"title":"Cosmos (Updated)","author":"Carl Sagan","year":1980,"genre":"science","read":true,"rating":4}
-```
-**PATCH (partial update sending only `{"rating":5}`):**
-```http
-HTTP/1.1 200 OK
-X-Powered-By: Express
-Access-Control-Allow-Origin: http://localhost:5173
-Vary: Origin
-Content-Type: application/json; charset=utf-8
-Content-Length: 110
-ETag: W/"6e-jgfwhMLS2EVxuCNhArerFs87aUg"
-Date: Fri, 20 Nov 2026 08:05:36 GMT
-Connection: keep-alive
-Keep-Alive: timeout=5
-
-{"id":8,"title":"Cosmos (Updated)","author":"Carl Sagan","year":1980,"genre":"science","read":true,"rating":5}
+{"error":"Cannot delete an author who still has books"}
 ```
 
-### 10. `GET /api/stats` (After Creating Book #8)
-```http
-HTTP/1.1 200 OK
-X-Powered-By: Express
-Access-Control-Allow-Origin: http://localhost:5173
-Vary: Origin
-Content-Type: application/json; charset=utf-8
-Content-Length: 127
-ETag: W/"7f-806uLkcX+1NLt7jER5ieMZSJ6Iw"
-Date: Fri, 20 Nov 2026 08:05:36 GMT
-Connection: keep-alive
-Keep-Alive: timeout=5
-
-{"total":8,"read":6,"unread":2,"averageRating":4.7,"byGenre":{"science":3,"fantasy":2,"history":1,"fiction":1,"non-fiction":1}}
-```
-
-### 11. `DELETE /api/books/8` (204) Followed by Repeated `DELETE /api/books/8` (404)
+**13. `204` delete book followed by `404` on repeat:**
 ```http
 HTTP/1.1 204 No Content
 X-Powered-By: Express
 Access-Control-Allow-Origin: http://localhost:5173
 Vary: Origin
-Date: Fri, 20 Nov 2026 08:05:59 GMT
+Access-Control-Expose-Headers: X-Total-Count,Location
+Date: Fri, 27 Nov 2026 13:42:19 GMT
 Connection: keep-alive
 Keep-Alive: timeout=5
 ```
@@ -263,75 +310,77 @@ HTTP/1.1 404 Not Found
 X-Powered-By: Express
 Access-Control-Allow-Origin: http://localhost:5173
 Vary: Origin
+Access-Control-Expose-Headers: X-Total-Count,Location
 Content-Type: application/json; charset=utf-8
 Content-Length: 26
 ETag: W/"1a-9K7Ys+5Z9m3qczPTmMk82VGBL7g"
-Date: Fri, 20 Nov 2026 08:05:59 GMT
+Date: Fri, 27 Nov 2026 13:42:19 GMT
 Connection: keep-alive
 Keep-Alive: timeout=5
 
 {"error":"Book not found"}
 ```
 
-### 12. CORS Preflight `OPTIONS /api/books` Evidence
-When the React client (`http://localhost:5173`) sends a `POST`, `PUT`, `PATCH`, or `DELETE` request with `Content-Type: application/json`, the browser automatically dispatches a preflight `OPTIONS` request first:
-```http
-HTTP/1.1 204 No Content
-X-Powered-By: Express
-Access-Control-Allow-Origin: http://localhost:5173
-Vary: Origin, Access-Control-Request-Headers
-Access-Control-Allow-Methods: GET,HEAD,PUT,PATCH,POST,DELETE
-Access-Control-Allow-Headers: Content-Type
-Content-Length: 0
-Date: Fri, 20 Nov 2026 08:05:59 GMT
-Connection: keep-alive
-Keep-Alive: timeout=5
+### B. `mongosh` Outputs (Inside Container)
+
+```bash
+docker compose exec mongo mongosh readinglist --quiet --eval "EJSON.stringify(db.books.findOne(), null, 2)"
 ```
-In the browser Network tab, this appears as an `OPTIONS /api/books` (status `204`) immediately preceding the actual `POST /api/books` (status `201`), confirming that Express returned the exact allowed origin (`http://localhost:5173`), allowed methods, and `Content-Type` header.
+```json
+{
+  "_id": { "$oid": "6b09889d6acd8ad80609fcd9" },
+  "title": "Dune",
+  "author": { "$oid": "6b09889d6acd8ad80609fcd4" },
+  "year": 1965,
+  "genre": "fantasy",
+  "read": true,
+  "rating": 5,
+  "tags": ["classic", "sci-fi", "epic"],
+  "__v": 0,
+  "createdAt": { "$date": "2026-11-27T13:41:49.381Z" },
+  "updatedAt": { "$date": "2026-11-27T13:41:49.381Z" }
+}
+```
+Notice `author` is stored in MongoDB as a raw `ObjectId` reference (`$oid`), while `populate('author', 'name')` resolves it to `{ id, name }` in API JSON responses.
 
----
+```bash
+docker compose exec mongo mongosh readinglist --quiet --eval "EJSON.stringify(db.authors.findOne(), null, 2)"
+```
+```json
+{
+  "_id": { "$oid": "6b09889d6acd8ad80609fcd4" },
+  "name": "Frank Herbert",
+  "born": 1920,
+  "__v": 0,
+  "createdAt": { "$date": "2026-11-27T13:41:49.364Z" },
+  "updatedAt": { "$date": "2026-11-27T13:41:49.364Z" }
+}
+```
 
-## 4. Reasoning Questions & Experimental Observations
-
-1. **Parameters (route vs query):**  
-   A book's `id` identifies a specific resource in the `/api/books/:id` hierarchy, so it belongs in the URL path as a route parameter, whereas `genre` and `sort` filter or order the collection and belong in the query string. If `id` were placed in the query string (e.g., `/api/books?id=1`), `GET`, `PUT`, `PATCH`, and `DELETE` would all target the collection endpoint, forcing the server to branch on query presence instead of clean REST resource routing.
-
-2. **Body parsing experiment (moving `express.json()` below the routes):**  
-   When `app.use(express.json())` was moved below the routes, `req.body` became `undefined` inside `POST /api/books`. Consequently, `validateBookBody(req.body)` failed and the server returned `400 Bad Request` with `{"error":"Request body must be a JSON object"}`. Middleware runs in registration order, so body parsing must happen before any route reads `req.body`.
-
-3. **One response experiment (removing `return` before an early `404`):**  
-   When `return` was removed before `res.status(404).json({ error: 'Book not found' })` in `GET /api/books/:id`, the server sent the 404 response and then continued executing into `res.json(book)`. This caused Node/Express to throw `Error [ERR_HTTP_HEADERS_SENT]: Cannot set headers after they are sent to the client`, crashing/logging an unhandled error after headers were already flushed.
-
-4. **PUT and PATCH:**  
-   `PATCH` is better when toggling a single field such as marking a book as read (`{ read: true }`) or updating its rating (`{ rating: 5 }`), because the client does not need to resend unchanged fields. `PUT` is better when submitting the full Edit Book form, where the user may change title, author, year, genre, read status, and rating together to replace the entire resource representation.
-
-5. **CORS experiment (setting `CLIENT_ORIGIN` to a wrong value):**  
-   When `CLIENT_ORIGIN` was set to `http://localhost:9999`, the browser console logged a CORS policy error stating that `Access-Control-Allow-Origin` did not match `http://localhost:5173`, and `fetch()` rejected with a `TypeError`. The server still received and logged the request normally because CORS is enforced by the browser—not by the network—which is why `curl` (which does not enforce browser same-origin policy) continued to receive `200 OK`.
-
-6. **Validation:**  
-   Client-side validation only improves user experience; any user or script can bypass the React UI using `curl`, Postman, or browser DevTools and send malformed types, negative years, or invalid ratings directly to the API. The server must therefore validate every input as the authoritative security and data-integrity boundary.
-
-7. **State:**  
-   When the server is restarted, any newly added, edited, or deleted books disappear and the list resets to the 7 initial seed books. This happens because `booksStore.js` stores data in volatile RAM inside the Node.js process rather than on disk. To persist changes across restarts, the store would need to write to a database (e.g., PostgreSQL or MongoDB) or a file.
-
----
-
-## 5. Self-Study Notes
-
-1. **`URLSearchParams`:** Used `new URLSearchParams()` in `client/src/api/books.js` to append active filter/sort parameters (`q`, `genre`, `read`, `sort`, `order`) safely with automatic URL encoding instead of manual string concatenation.
-2. **`localeCompare`:** Used `a[sort].localeCompare(b[sort], undefined, { sensitivity: 'base' })` in `booksStore.js` so alphabetical sorting by `title` or `author` handles case-insensitivity and locale characters accurately.
-3. **`import.meta.env` & `VITE_` prefix:** Vite exposes environment variables to client-side code through `import.meta.env`, but only keys prefixed with `VITE_` (such as `VITE_API_URL`) are bundled so server secrets are never accidentally leaked to the browser.
-4. **Express 5 `204 No Content`:** Sent empty `204` responses via `res.status(204).send()` and updated `client/src/api/books.js` to return `null` immediately when `response.status === 204` without calling `response.json()`.
-5. **`AbortController` & `AbortError`:** Created an `AbortController` inside `useEffect` in `App.jsx`, passed `controller.signal` to `fetch()`, called `controller.abort()` in the cleanup function, and ignored errors where `err.name === 'AbortError'` so stale responses never overwrite newer filter results.
-
----
-
-## 6. Technical Challenges Faced & Solutions
-
-1. **Sorting Unrated Books Last in Both Directions:**  
-   *Problem:* When sorting by `rating` in descending or ascending order, `null` ratings would naturally coerce to `0` and sort before `1` in ascending order.  
-   *Solution:* Added explicit `null` guards before applying the direction multiplier (`dir`) in `booksStore.js`, ensuring `rating === null` always returns `1` or `-1` to stay at the bottom regardless of `asc`/`desc`.
-
-2. **Toggling `read` to `false` on a Rated Book:**  
-   *Problem:* Server validation forbids a rating when `read` is `false` (`400 Bad Request`). Clicking "Mark Unread" on a rated book with only `{ read: false }` would therefore be rejected by `mergeAndValidatePatch`.  
-   *Solution:* In `App.jsx`, `handleToggleRead` sends `{ read: false, rating: null }` when unmarking a book as read, keeping client actions consistent with server invariants.
+```bash
+docker compose exec mongo mongosh readinglist --quiet --eval "JSON.stringify(db.books.getIndexes(), null, 2)"
+```
+```json
+[
+  { "v": 2, "key": { "_id": 1 }, "name": "_id_" },
+  {
+    "v": 2,
+    "key": { "title": 1, "author": 1 },
+    "name": "title_1_author_1",
+    "unique": true,
+    "collation": {
+      "locale": "en",
+      "caseLevel": false,
+      "caseFirst": "off",
+      "strength": 2,
+      "numericOrdering": false,
+      "alternate": "non-ignorable",
+      "maxVariable": "punct",
+      "normalization": false,
+      "backwards": false,
+      "version": "57.1"
+    }
+  }
+]
+```
+The compound unique index `title_1_author_1` uses `collation` with `strength: 2` so duplicate `(title, author)` pairs are rejected case-insensitively at the database level.
