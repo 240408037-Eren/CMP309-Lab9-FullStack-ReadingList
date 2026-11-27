@@ -5,6 +5,17 @@ import Author from './models/Author.js';
 import Book from './models/Book.js';
 import { handleDbError } from './errors.js';
 
+async function verifyAuthorExists(authorId) {
+  if (!mongoose.isObjectIdOrHexString(authorId)) {
+    return 'Invalid author id format';
+  }
+  const exists = await Author.exists({ _id: authorId });
+  if (!exists) {
+    return 'Referenced author does not exist';
+  }
+  return null;
+}
+
 const app = express();
 const PORT = process.env.PORT || 3000;
 const CLIENT_ORIGIN = process.env.CLIENT_ORIGIN || 'http://localhost:5173';
@@ -89,6 +100,123 @@ app.delete('/api/authors/:id', async (req, res) => {
       return res.status(409).json({ error: 'Cannot delete an author who still has books' });
     }
     await author.deleteOne();
+    return res.status(204).send();
+  } catch (err) {
+    if (handleDbError(err, res)) return;
+    throw err;
+  }
+});
+
+// GET /api/books/:id - single book with populated author
+app.get('/api/books/:id', async (req, res) => {
+  try {
+    const book = await Book.findById(req.params.id).populate('author', 'name');
+    if (!book) {
+      return res.status(404).json({ error: 'Book not found' });
+    }
+    return res.json(book);
+  } catch (err) {
+    if (handleDbError(err, res)) return;
+    throw err;
+  }
+});
+
+// POST /api/books - create a book from a complete body
+app.post('/api/books', async (req, res) => {
+  try {
+    const body = { ...(req.body || {}) };
+    delete body.id;
+    delete body._id;
+
+    if (body.author !== undefined) {
+      const authorErr = await verifyAuthorExists(body.author);
+      if (authorErr) {
+        return res.status(400).json({ error: authorErr });
+      }
+    }
+
+    const created = await Book.create(body);
+    await created.populate('author', 'name');
+    return res.status(201).location(`/api/books/${created.id}`).json(created);
+  } catch (err) {
+    if (handleDbError(err, res)) return;
+    throw err;
+  }
+});
+
+// PUT /api/books/:id - replace a book with a complete body (omitted optionals reset to defaults)
+app.put('/api/books/:id', async (req, res) => {
+  try {
+    const book = await Book.findById(req.params.id);
+    if (!book) {
+      return res.status(404).json({ error: 'Book not found' });
+    }
+
+    const body = req.body || {};
+    if (body.author !== undefined) {
+      const authorErr = await verifyAuthorExists(body.author);
+      if (authorErr) {
+        return res.status(400).json({ error: authorErr });
+      }
+    }
+
+    book.title = body.title;
+    book.author = body.author;
+    book.year = body.year;
+    book.genre = Object.hasOwn(body, 'genre') ? body.genre : 'other';
+    book.read = Object.hasOwn(body, 'read') ? body.read : false;
+    book.rating = Object.hasOwn(body, 'rating') ? body.rating : null;
+    book.tags = Object.hasOwn(body, 'tags') ? body.tags : [];
+
+    await book.save();
+    await book.populate('author', 'name');
+    return res.json(book);
+  } catch (err) {
+    if (handleDbError(err, res)) return;
+    throw err;
+  }
+});
+
+// PATCH /api/books/:id - partially update a book using find -> change -> save()
+app.patch('/api/books/:id', async (req, res) => {
+  try {
+    const book = await Book.findById(req.params.id);
+    if (!book) {
+      return res.status(404).json({ error: 'Book not found' });
+    }
+
+    const body = req.body || {};
+    if (Object.hasOwn(body, 'author') && body.author !== undefined) {
+      const authorErr = await verifyAuthorExists(body.author);
+      if (authorErr) {
+        return res.status(400).json({ error: authorErr });
+      }
+      book.author = body.author;
+    }
+
+    const patchable = ['title', 'year', 'genre', 'read', 'rating', 'tags'];
+    for (const field of patchable) {
+      if (Object.hasOwn(body, field)) {
+        book[field] = body[field];
+      }
+    }
+
+    await book.save();
+    await book.populate('author', 'name');
+    return res.json(book);
+  } catch (err) {
+    if (handleDbError(err, res)) return;
+    throw err;
+  }
+});
+
+// DELETE /api/books/:id - remove a book
+app.delete('/api/books/:id', async (req, res) => {
+  try {
+    const deleted = await Book.findByIdAndDelete(req.params.id);
+    if (!deleted) {
+      return res.status(404).json({ error: 'Book not found' });
+    }
     return res.status(204).send();
   } catch (err) {
     if (handleDbError(err, res)) return;
