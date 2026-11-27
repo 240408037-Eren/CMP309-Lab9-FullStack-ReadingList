@@ -1,12 +1,16 @@
 export default function BookList({
   books,
+  totalCount,
+  page,
+  limit,
   loading,
   error,
   busyId,
   onToggleRead,
   onRate,
   onEdit,
-  onDelete
+  onDelete,
+  onPageChange,
 }) {
   if (loading) {
     return <div className="state-box">Loading books...</div>;
@@ -20,12 +24,45 @@ export default function BookList({
     return <div className="state-box">No books match your current filters.</div>;
   }
 
+  const totalPages = Math.max(1, Math.ceil(totalCount / limit));
+
   return (
     <section className="panel list-panel">
-      <h2>Books ({books.length})</h2>
+      <div className="list-header">
+        <h2>
+          Books ({books.length} of {totalCount})
+        </h2>
+        <div className="pagination-controls">
+          <button
+            type="button"
+            className="btn-small"
+            disabled={page <= 1}
+            onClick={() => onPageChange(page - 1)}
+          >
+            Previous
+          </button>
+          <span className="page-indicator">
+            Page {page} of {totalPages}
+          </span>
+          <button
+            type="button"
+            className="btn-small"
+            disabled={page >= totalPages}
+            onClick={() => onPageChange(page + 1)}
+          >
+            Next
+          </button>
+        </div>
+      </div>
+
       <div className="book-grid">
         {books.map((book) => {
           const isBusy = busyId === book.id;
+          const authorName =
+            typeof book.author === 'object' && book.author !== null
+              ? book.author.name
+              : book.author || 'Unknown Author';
+
           return (
             <article key={book.id} className={`book-card ${book.read ? 'is-read' : ''}`}>
               <div className="book-header">
@@ -34,8 +71,18 @@ export default function BookList({
               </div>
 
               <p className="book-meta">
-                {book.author} &middot; {book.year}
+                {authorName} &middot; {book.year}
               </p>
+
+              {Array.isArray(book.tags) && book.tags.length > 0 && (
+                <div className="tag-list">
+                  {book.tags.map((tag) => (
+                    <span key={tag} className="tag-badge">
+                      #{tag}
+                    </span>
+                  ))}
+                </div>
+              )}
 
               <div className="book-status-row">
                 <span className={`read-badge ${book.read ? 'read' : 'unread'}`}>

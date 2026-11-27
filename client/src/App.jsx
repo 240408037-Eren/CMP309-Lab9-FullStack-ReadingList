@@ -5,23 +5,33 @@ import {
   createBook,
   replaceBook,
   patchBook,
-  deleteBook
+  deleteBook,
 } from './api/books.js';
+import { fetchAuthors, createAuthor, deleteAuthor } from './api/authors.js';
+import AuthorSection from './components/AuthorSection.jsx';
 import BookControls from './components/BookControls.jsx';
 import BookForm from './components/BookForm.jsx';
 import BookList from './components/BookList.jsx';
 import StatsPanel from './components/StatsPanel.jsx';
 
+const PAGE_LIMIT = 5;
+
 const INITIAL_FILTERS = {
   q: '',
+  author: '',
   genre: '',
+  tag: '',
   read: '',
-  sort: 'id',
-  order: 'asc'
+  sort: 'createdAt',
+  order: 'asc',
+  limit: PAGE_LIMIT,
+  page: 1,
 };
 
 export default function App() {
   const [books, setBooks] = useState([]);
+  const [totalCount, setTotalCount] = useState(0);
+  const [authors, setAuthors] = useState([]);
   const [stats, setStats] = useState(null);
   const [filters, setFilters] = useState(INITIAL_FILTERS);
 
@@ -39,8 +49,9 @@ export default function App() {
     setLoading(true);
     setListError(null);
     try {
-      const data = await fetchBooks(currentFilters, signal);
-      setBooks(data);
+      const { books: list, totalCount: total } = await fetchBooks(currentFilters, signal);
+      setBooks(list);
+      setTotalCount(total);
     } catch (err) {
       if (err.name === 'AbortError') return;
       setListError(err.message);
@@ -48,6 +59,16 @@ export default function App() {
       if (!signal || !signal.aborted) {
         setLoading(false);
       }
+    }
+  }, []);
+
+  const loadAuthors = useCallback(async (signal) => {
+    try {
+      const data = await fetchAuthors(signal);
+      setAuthors(data);
+    } catch (err) {
+      if (err.name === 'AbortError') return;
+      setActionError({ message: err.message, details: err.details || [] });
     }
   }, []);
 
@@ -70,12 +91,26 @@ export default function App() {
 
   useEffect(() => {
     const controller = new AbortController();
+    loadAuthors(controller.signal);
     loadStats(controller.signal);
     return () => controller.abort();
-  }, [loadStats]);
+  }, [loadAuthors, loadStats]);
 
-  const refreshAll = async () => {
-    await Promise.all([loadBooks(filters), loadStats()]);
+  const refreshAll = async (targetFilters = filters) => {
+    await Promise.all([loadBooks(targetFilters), loadStats()]);
+  };
+
+  const handleAddAuthor = async (authorData) => {
+    await createAuthor(authorData);
+    await loadAuthors();
+  };
+
+  const handleDeleteAuthor = async (id) => {
+    await deleteAuthor(id);
+    if (filters.author === id) {
+      setFilters((prev) => ({ ...prev, author: '', page: 1 }));
+    }
+    await loadAuthors();
   };
 
   const handleFormSubmit = async (payload, editId) => {
@@ -92,7 +127,7 @@ export default function App() {
       await refreshAll();
       return true;
     } catch (err) {
-      setFormError(err.message);
+      setFormError({ message: err.message, details: err.details || [] });
       return false;
     } finally {
       setSubmitting(false);
@@ -108,7 +143,7 @@ export default function App() {
       await patchBook(book.id, patch);
       await refreshAll();
     } catch (err) {
-      setActionError(err.message);
+      setActionError({ message: err.message, details: err.details || [] });
     } finally {
       setBusyId(null);
     }
@@ -121,7 +156,7 @@ export default function App() {
       await patchBook(id, { rating });
       await refreshAll();
     } catch (err) {
-      setActionError(err.message);
+      setActionError({ message: err.message, details: err.details || [] });
     } finally {
       setBusyId(null);
     }
@@ -135,9 +170,14 @@ export default function App() {
       if (editingBook && editingBook.id === id) {
         setEditingBook(null);
       }
-      await refreshAll();
+      if (books.length === 1 && filters.page > 1) {
+        setFilters((prev) => ({ ...prev, page: prev.page - 1 }));
+        await loadStats();
+      } else {
+        await refreshAll();
+      }
     } catch (err) {
-      setActionError(err.message);
+      setActionError({ message: err.message, details: err.details || [] });
     } finally {
       setBusyId(null);
     }
@@ -147,12 +187,19 @@ export default function App() {
     <div className="app-container">
       <header className="app-header">
         <h1>Reading List</h1>
-        <p className="subtitle">CMP309 Full-Stack Book Tracker (Express 5 + React)</p>
+        <p className="subtitle">CMP309 Full-Stack Book Tracker (Express 5 + MongoDB + React)</p>
       </header>
 
       <StatsPanel stats={stats} error={statsError} />
 
+      <AuthorSection
+        authors={authors}
+        onAddAuthor={handleAddAuthor}
+        onDeleteAuthor={handleDeleteAuthor}
+      />
+
       <BookForm
+        authors={authors}
         editingBook={editingBook}
         onSubmit={handleFormSubmit}
         onCancelEdit={() => {
@@ -163,12 +210,26 @@ export default function App() {
         serverError={formError}
       />
 
-      <BookControls filters={filters} onFilterChange={setFilters} />
+      <BookControls filters={filters} authors={authors} onFilterChange={setFilters} />
 
-      {actionError && <div className="alert-error">{actionError}</div>}
+      {actionError && (
+        <div className="alert-error" role="alert">
+          <strong>{actionError.message}</strong>
+          {actionError.details?.length > 0 && (
+            <ul className="error-details">
+              {actionError.details.map((d, idx) => (
+                <li key={idx}>{d}</li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
 
       <BookList
         books={books}
+        totalCount={totalCount}
+        page={filters.page}
+        limit={filters.limit}
         loading={loading}
         error={listError}
         busyId={busyId}
@@ -179,6 +240,7 @@ export default function App() {
           setFormError(null);
         }}
         onDelete={handleDelete}
+        onPageChange={(nextPage) => setFilters((prev) => ({ ...prev, page: nextPage }))}
       />
     </div>
   );
