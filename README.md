@@ -384,3 +384,50 @@ docker compose exec mongo mongosh readinglist --quiet --eval "JSON.stringify(db.
 ]
 ```
 The compound unique index `title_1_author_1` uses `collation` with `strength: 2` so duplicate `(title, author)` pairs are rejected case-insensitively at the database level.
+
+---
+
+## 4. Reasoning Questions
+
+1. **Persistence:**  
+   Restarting the Express server and running `docker compose down` followed by `docker compose up -d` kept all `10` seeded books intact because `compose.yaml` mounts the named volume `mongo_data:/data/db` outside the container's writable layer. Running `docker compose down -v` followed by `docker compose up -d` removed `assignment_9_mongo_data` and brought up an empty database with `0` books.
+
+2. **`unique`:**  
+   Inserting a duplicate book returned `MongoServerError` with `code: 11000` (`E11000 duplicate key error`). In Mongoose, `unique: true` is a schema index definition rather than a validator, so MongoDB itself rejects duplicates at write time; `server/errors.js` checks `err.code === 11000` and translates it to `409 Conflict` with `{ error: "..." }`.
+
+3. **Update validators:**  
+   Running `Book.findByIdAndUpdate(id, { year: 2099 })` with no options succeeded and saved `year: 2099`, whereas passing `{ runValidators: true }` threw `ValidationError: Validation failed: year: Year cannot be in the future`. Even with `runValidators: true`, `findByIdAndUpdate` only sees the update payload rather than the full document (`this.read`), so `PATCH` and `PUT` use `findById` → mutate fields → `save()` to validate the `rating` vs `read` rule against the whole document.
+
+4. **Not found vs invalid:**  
+   A malformed id (such as `not-a-valid-id`) is not a 24-character hex `ObjectId`, so Mongoose throws a `CastError` and the API answers `400 Bad Request`. A well-formed 24-hex id that matches no document (`000000000000000000000000`) queries MongoDB cleanly and returns `null`, so the route answers `404 Not Found`.
+
+5. **Embedding vs referencing:**  
+   `tags` are embedded as a small bounded array (`<= 5` strings) because tags have no independent attributes and are always loaded with the book. `author` is referenced by `ObjectId` because authors have their own resource (`name`, `born`, unique constraint) and multiple books share one author; if tags later needed descriptions or global renaming across books, moving `Tag` to its own referenced collection would make sense.
+
+6. **Integrity and `populate`:**  
+   If the `Book.exists({ author })` check were removed and a referenced author were deleted, `Book.findById(...).populate('author', 'name')` would return `author: null` on the orphaned book. When fetching a list of 10 books with `populate('author', 'name')`, Mongoose sends **2 queries**: one `find` on `books` and one batched `$in` query on `authors` for the distinct author ids.
+
+7. **Secrets and configuration:**  
+   Only `server/.env` (ignored by `.gitignore`) holds the active `MONGODB_URI`, while `server/.env.example` and `compose.yaml` are committed with safe local defaults/placeholders. A classmate or hosted deployment can point to another MongoDB instance by editing `server/.env` (or setting `MONGODB_URI` in the environment) without changing any source file.
+
+**Note on sorting by `rating`:** When sorting `GET /api/books?sort=rating&order=asc`, books without a rating (`rating: null`) appear **first** (`null` sorts before numbers `1..5` in MongoDB BSON type/value comparison); with `order=desc`, rated books (`5..1`) appear first and `null` ratings appear last.
+
+---
+
+## 5. Self-Study Notes
+
+- **Case-insensitive unique index:** Applied a compound index `bookSchema.index({ title: 1, author: 1 }, { unique: true, collation: { locale: 'en', strength: 2 } })` so titles differing only by case (e.g., `"Dune"` vs `"dune"`) trigger `11000` for the same author.
+- **Aggregation pipeline (`$group` / `$facet`):** Implemented `GET /api/stats` using `Book.aggregate` with `$facet` (`$group` for totals/average rating and `$group` by `$genre`) so statistics are computed inside MongoDB rather than loading all documents into Node.js memory.
+- **`isValidObjectId` vs `isObjectIdOrHexString`:** Used `mongoose.isObjectIdOrHexString(authorId)` in `verifyAuthorExists` because `isValidObjectId(12)` returns `true` for arbitrary 12-byte strings/numbers, whereas `isObjectIdOrHexString` strictly requires a 24-hex string or `ObjectId` instance.
+- **`lean()` and `toJSON`:** Kept standard Mongoose documents (not `.lean()`) in routes so `toJSONTransform` always converts `_id` to `id` and strips `_id`/`__v`.
+
+---
+
+## 6. Technical Challenges Faced & Solutions
+
+1. **Cross-Origin `X-Total-Count` Header Visibility:**  
+   *Problem:* The React client could not read `X-Total-Count` from `fetchBooks` responses across `localhost:5173` → `localhost:3000`.  
+   *Solution:* Added `exposedHeaders: ['X-Total-Count', 'Location']` to the `cors({ origin: CLIENT_ORIGIN })` configuration in `server/server.js`.
+2. **Whole-Document Validation on Partial Updates:**  
+   *Problem:* Updating only `rating` or only `read` via `PATCH` needs to know the other field's current value in the database.  
+   *Solution:* Replaced direct update queries with `findById`, mutating only the provided fields, and calling `await book.save()` so the custom `rating` validator always sees the full document state.
