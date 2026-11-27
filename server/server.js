@@ -3,6 +3,7 @@ import cors from 'cors';
 import mongoose from 'mongoose';
 import Author from './models/Author.js';
 import Book from './models/Book.js';
+import { handleDbError } from './errors.js';
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -23,6 +24,76 @@ app.get('/api/health', (_req, res) => {
 // Deliberate async error to verify 500 error middleware
 app.get('/api/crash', async () => {
   throw new Error('Simulated unexpected async failure');
+});
+
+// GET /api/authors - all authors sorted by name
+app.get('/api/authors', async (_req, res) => {
+  const authors = await Author.find().sort({ name: 1 });
+  return res.json(authors);
+});
+
+// GET /api/authors/:id - single author
+app.get('/api/authors/:id', async (req, res) => {
+  try {
+    const author = await Author.findById(req.params.id);
+    if (!author) {
+      return res.status(404).json({ error: 'Author not found' });
+    }
+    return res.json(author);
+  } catch (err) {
+    if (handleDbError(err, res)) return;
+    throw err;
+  }
+});
+
+// POST /api/authors - create an author
+app.post('/api/authors', async (req, res) => {
+  try {
+    const body = { ...(req.body || {}) };
+    delete body.id;
+    delete body._id;
+    const created = await Author.create(body);
+    return res.status(201).location(`/api/authors/${created.id}`).json(created);
+  } catch (err) {
+    if (handleDbError(err, res)) return;
+    throw err;
+  }
+});
+
+// PATCH /api/authors/:id - partially update an author
+app.patch('/api/authors/:id', async (req, res) => {
+  try {
+    const author = await Author.findById(req.params.id);
+    if (!author) {
+      return res.status(404).json({ error: 'Author not found' });
+    }
+    const body = req.body || {};
+    if (Object.hasOwn(body, 'name')) author.name = body.name;
+    if (Object.hasOwn(body, 'born')) author.born = body.born;
+    await author.save();
+    return res.json(author);
+  } catch (err) {
+    if (handleDbError(err, res)) return;
+    throw err;
+  }
+});
+
+// DELETE /api/authors/:id - delete an author only if they have no books
+app.delete('/api/authors/:id', async (req, res) => {
+  try {
+    const author = await Author.findById(req.params.id);
+    if (!author) {
+      return res.status(404).json({ error: 'Author not found' });
+    }
+    if (await Book.exists({ author: author._id })) {
+      return res.status(409).json({ error: 'Cannot delete an author who still has books' });
+    }
+    await author.deleteOne();
+    return res.status(204).send();
+  } catch (err) {
+    if (handleDbError(err, res)) return;
+    throw err;
+  }
 });
 
 // Express 5 compliant 404 fallback for unmatched /api routes
